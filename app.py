@@ -538,43 +538,32 @@ aba_geral, aba_rank, aba_cap, aba_mon, aba_valor = st.tabs(
 # Visão geral
 # ---------------------------------------------------------------------------
 with aba_geral:
-    # ---------------- Figura: capacidade autorizada × receita, com a linha de receita por capacidade ----------------
+    # ---------------- Figura: capacidade autorizada × receita ----------------
     d = ind[["cap", "receita", "no_setor"]].dropna(subset=["cap", "receita"])
     d = d[(d["no_setor"] | d.index.isin(mon)) & (d["cap"] > 0) & (d["receita"] > 0)]
     if len(d) >= 2:
         ref = d[d["no_setor"]]
         mx, my = ref["cap"].median(), ref["receita"].median()
-        rc_med = (ref["receita"] * 1000 / ref["cap"]).median()          # R$ mil por m³/d
         dm = d[d.index.isin(mon)]
-        acima_linha = int((dm["receita"] * 1000 / dm["cap"] > rc_med).sum())
-        legenda_fig(f"{acima_linha} das {len(dm)} usinas monitoradas geram mais receita por m³/d do que a mediana do setor"
-                    if len(dm) else "Capacidade autorizada e receita das empresas do setor",
-                    f"Capacidade autorizada ({MEDIDAS[med].lower()}, m³/d) e receita líquida (R$ milhões), escalas logarítmicas. "
-                    f"Linha contínua: receita por capacidade mediana do setor (R$ {num_br(rc_med, 0)} mil por m³/d); "
-                    f"acima dela, mais receita para o mesmo parque. Tracejado: medianas")
+        acima = int(((dm["cap"] >= mx) & (dm["receita"] >= my)).sum())
+        legenda_fig(f"{acima} das {len(dm)} usinas monitoradas estão acima das duas medianas" if len(dm)
+                    else "Capacidade autorizada e receita das empresas do setor",
+                    f"Capacidade autorizada ({MEDIDAS[med].lower()}, m³/d) e receita líquida (R$ milhões), escalas "
+                    f"logarítmicas. Linhas tracejadas: medianas do setor")
         lx, hx = d["cap"].min() / 1.6, d["cap"].max() * 1.6
         ly, hy = d["receita"].min() / 1.6, d["receita"].max() * 1.6
         fig = go.Figure()
-        fig.add_vline(x=mx, line=dict(color="#C9CDD2", width=1, dash="dash"))
-        fig.add_hline(y=my, line=dict(color="#C9CDD2", width=1, dash="dash"))
-        gx = np.geomspace(lx, hx, 60)
-        gy = rc_med * gx / 1000
-        ok = (gy >= ly) & (gy <= hy)
-        fig.add_scatter(x=gx[ok], y=gy[ok], mode="lines", line=dict(color=INK, width=1.4), name="Receita por capacidade mediana",
-                        hoverinfo="skip")
-        if ok.any():
-            fig.add_annotation(x=np.log10(gx[ok][-1]), y=np.log10(gy[ok][-1]), text=f"R$ {num_br(rc_med, 0)} mil por m³/d",
-                               showarrow=False, xanchor="right", yanchor="bottom", yshift=4, font=dict(size=11.5, color=INK))
+        fig.add_vline(x=mx, line=dict(color=MUTED, width=1, dash="dash"))
+        fig.add_hline(y=my, line=dict(color=MUTED, width=1, dash="dash"))
         for grupo_, cor_, tam_, nome_ in ((~d.index.isin(mon), MID, 9, "Setor"),
                                          (d.index.isin(mon), DESTAQUE, 13, "Usinas monitoradas")):
             sub = d[grupo_]
             if len(sub):
                 fig.add_scatter(x=sub["cap"], y=sub["receita"], mode="markers", name=nome_,
                                 marker=dict(size=tam_, color=cor_, opacity=0.9, line=dict(color="white", width=1)),
-                                customdata=[[e, num_br(r_["cap"]), num_br(r_["receita"], 1),
-                                             num_br(r_["receita"] * 1000 / r_["cap"], 0)] for e, r_ in sub.iterrows()],
+                                customdata=[[e, num_br(r_["cap"]), num_br(r_["receita"], 1)] for e, r_ in sub.iterrows()],
                                 hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]} m³/d<br>R$ %{customdata[2]} mi"
-                                              "<br>R$ %{customdata[3]} mil por m³/d<extra></extra>")
+                                              "<extra></extra>")
         W, H = 1000, 420
         tx = lambda v: (np.log10(v) - np.log10(lx)) / (np.log10(hx) - np.log10(lx)) * W
         ty = lambda v: H - (np.log10(v) - np.log10(ly)) / (np.log10(hy) - np.log10(ly)) * H
@@ -590,12 +579,10 @@ with aba_geral:
         fig.update_xaxes(title="Capacidade autorizada (m³/d)", range=[np.log10(lx), np.log10(hx)], showgrid=True,
                          gridcolor="#EEF0F2", **ticks_log(lx, hx))
         fig.update_yaxes(title="Receita líquida (R$ milhões)", range=[np.log10(ly), np.log10(hy)], **ticks_log(ly, hy))
-        dados = d.assign(rc=d["receita"] * 1000 / d["cap"]).reset_index().rename(columns={
-            "index": "Empresa", "empresa": "Empresa", "cap": "Capacidade (m³/d)", "receita": "Receita (R$ mi)",
-            "rc": "Receita por capacidade (R$ mil por m³/d)", "no_setor": "No setor"})
-        mostrar(estilo(fig, 540), dados, "capacidade_receita")
-        fonte(f"{FONTE_VALOR}; {FONTE_ANP}, {mes_txt(mes_ref)}. A capacidade da ANP é só de etanol: usinas com mix "
-              "voltado ao açúcar tendem a ficar acima da linha.")
+        dados = d.reset_index().rename(columns={"index": "Empresa", "empresa": "Empresa", "cap": "Capacidade (m³/d)",
+                                                "receita": "Receita (R$ mi)", "no_setor": "No setor"})
+        mostrar(estilo(fig, 520), dados, "capacidade_receita")
+        fonte(f"{FONTE_VALOR}; {FONTE_ANP}, {mes_txt(mes_ref)}.")
 
     # ---------------- Tabela: comparativo das usinas monitoradas ----------------
     if monitoradas:
