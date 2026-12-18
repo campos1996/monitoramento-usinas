@@ -378,6 +378,105 @@ def base_txt(k):
 
 
 # --------------------------------------------------------------------------------------
+# Elementos de relatório: numeração de gráficos/tabelas, destaques e cores adicionais
+# --------------------------------------------------------------------------------------
+CORES_REGIAO = ["#1F3A5F", "#4D7A9C", "#8FB3CC", "#BDBDBD", "#E3E3E3"]
+AUMENTO, REDUCAO, TOTAL = "#1F3A5F", "#A8423F", "#8C8C8C"
+FONTE_ANP = "ANP – Painel Dinâmico de Produtores de Etanol (Simp)"
+FONTE_VALOR = f"Valor 1000 {info_valor['edicao']}"
+
+
+class Numeracao:
+    """Numera gráficos e tabelas na ordem em que aparecem, como nos relatórios setoriais."""
+
+    def __init__(self):
+        self.g = 0
+        self.t = 0
+
+    def grafico(self, texto):
+        self.g += 1
+        return f"Gráfico {self.g} · {texto}"
+
+    def tabela(self, texto):
+        self.t += 1
+        return f"Tabela {self.t} · {texto}"
+
+
+num = Numeracao()
+
+
+def destaques(itens, titulo="Destaques"):
+    """Caixa de destaques com frases geradas a partir dos dados."""
+    corpo = "".join(f"<li style='margin-bottom:4px'>{i}</li>" for i in itens if i)
+    st.markdown(
+        f"<div style='border-left:3px solid {POOL};background:#F6F7F9;padding:12px 18px;margin:6px 0 18px 0'>"
+        f"<div style='font-weight:600;font-size:14px;margin-bottom:6px;color:{TINTA}'>{titulo}</div>"
+        f"<ul style='margin:0;padding-left:18px;font-size:13.5px;color:{TINTA}'>{corpo}</ul></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def titulo_tabela(texto, nota=None):
+    st.markdown(f"<div style='font-weight:600;font-size:15px;margin-top:8px;color:{TINTA}'>{num.tabela(texto)}</div>"
+                + (f"<div style='font-size:12.5px;color:{TINTA_2};margin-bottom:4px'>{nota}</div>" if nota else ""),
+                unsafe_allow_html=True)
+
+
+def fonte_tabela(texto):
+    st.markdown(f"<div style='font-size:11px;color:{TINTA_3};text-align:right;margin-top:-6px'>Fonte: {texto}</div>",
+                unsafe_allow_html=True)
+
+
+def rotulos_sem_sobreposicao(px, py, textos, largura=620, altura=360):
+    """Escolhe o deslocamento (em pixels) de cada rótulo evitando pontos e outros rótulos (ideia do ggrepel)."""
+    cand = [(0, -14), (0, 14), (26, -10), (-26, -10), (26, 10), (-26, 10), (40, 0), (-40, 0),
+            (0, -28), (0, 28), (40, -22), (-40, -22), (40, 22), (-40, 22)]
+    caixas, saida = [], []
+    for cx, cy, t in zip(px, py, textos):
+        w, h = 6.3 * len(t) + 6, 14
+        melhor, custo_min = cand[0], 1e18
+        for ox, oy in cand:
+            b = (cx + ox - w / 2, cy + oy - h / 2, cx + ox + w / 2, cy + oy + h / 2)
+            custo = (abs(ox) + abs(oy)) * 0.05
+            custo += sum(1000 for qx, qy in zip(px, py) if b[0] - 7 < qx < b[2] + 7 and b[1] - 7 < qy < b[3] + 7)
+            custo += sum(max(0, min(b[2], c[2]) - max(b[0], c[0])) * max(0, min(b[3], c[3]) - max(b[1], c[1])) * 4
+                         for c in caixas)
+            if b[0] < 0 or b[2] > largura or b[1] < 0 or b[3] > altura:
+                custo += 300
+            if custo < custo_min:
+                melhor, custo_min = (ox, oy), custo
+        caixas.append((cx + melhor[0] - w / 2, cy + melhor[1] - h / 2, cx + melhor[0] + w / 2, cy + melhor[1] + h / 2))
+        saida.append(melhor)
+    return saida
+
+
+def sinal(v, casas=1, suf="%"):
+    return "–" if pd.isna(v) else f"{'+' if v >= 0 else ''}{br(v, casas)}{suf}"
+
+
+# --------------------------------------------------------------------------------------
+# Cálculos de apoio
+# --------------------------------------------------------------------------------------
+# Composição anidro/hidratado por empresa (independe da medida escolhida)
+mix_emp = cap_ref.groupby("empresa")[["anidro", "hidratado"]].sum()
+v_ind["pct_anidro"] = (mix_emp["anidro"] / (mix_emp["anidro"] + mix_emp["hidratado"])).reindex(v_ind.index)
+
+# Ponte da capacidade entre os dois meses, por planta (CNPJ)
+if mes_comp is not None:
+    a0 = cap_comp.set_index("cnpj")[med]
+    a1 = cap_ref.set_index("cnpj")[med]
+    entradas = a1[~a1.index.isin(a0.index)]
+    saidas = a0[~a0.index.isin(a1.index)]
+    comuns = a1[a1.index.isin(a0.index)] - a0[a0.index.isin(a1.index)].reindex(a1[a1.index.isin(a0.index)].index)
+    ponte = {"Entradas de plantas": entradas.sum(), "Ampliações": comuns[comuns > 0].sum(),
+             "Reduções": comuns[comuns < 0].sum(), "Saídas de plantas": -saidas.sum()}
+else:
+    entradas = saidas = comuns = pd.Series(dtype=float)
+    ponte = {}
+
+info_planta = pd.concat([cap_comp, cap_ref]).drop_duplicates("cnpj", keep="last").set_index("cnpj")
+
+# --------------------------------------------------------------------------------------
 # Cabeçalho
 # --------------------------------------------------------------------------------------
 st.title("Monitor Setorial de Bioenergia")
@@ -387,60 +486,125 @@ st.caption(
     + f"{len(pool)} empresa(s) selecionada(s)"
 )
 
-aba_setor, aba_pool, aba_dados = st.tabs(["Visão setorial", "Empresas selecionadas", "Dados e vínculos"])
+aba_setor, aba_fin, aba_pool, aba_dados = st.tabs(
+    ["Capacidade do setor", "Desempenho financeiro", "Empresas selecionadas", "Dados e vínculos"])
 
 # ======================================================================================
-# 1. VISÃO SETORIAL
+# 1. CAPACIDADE DO SETOR (ANP)
 # ======================================================================================
 with aba_setor:
     pool_ref = emp_ref[emp_ref.index.isin(pool_set)]["cap"].sum()
     pool_comp = emp_comp[emp_comp.index.isin(pool_set)]["cap"].sum()
     part_ref = pool_ref / total_ref if total_ref else np.nan
     part_comp = pool_comp / total_comp if total_comp else np.nan
-
-    st.markdown(f"##### Capacidade autorizada de etanol · {mes_txt(mes_ref)}")
-    c = st.columns(5)
+    share = emp_ref["cap"] / total_ref
+    cr4, cr10 = share.head(4).sum(), share.head(10).sum()
+    hhi = ((share * 100) ** 2).sum()
     vs = f" vs {mes_txt(mes_comp)}" if mes_comp is not None else ""
-    c[0].metric(f"Setor ({MEDIDAS[med][0].lower()}, m³/d)", fmt(total_ref, "m3"),
+
+    # Destaques (frases montadas só com os números do período)
+    itens = [f"Capacidade autorizada do setor ({MEDIDAS[med][0].lower()}) de <b>{fmt(total_ref, 'm3')} m³/d</b> em "
+             f"{mes_txt(mes_ref)}" + (f", <b>{fmt_var(total_ref, total_comp)}</b>{vs}." if mes_comp is not None else ".")]
+    if mes_comp is not None:
+        uf_d = (cap_ref.groupby("uf")[med].sum() - cap_comp.groupby("uf")[med].sum()).fillna(
+            cap_ref.groupby("uf")[med].sum()).dropna().sort_values()
+        if len(uf_d):
+            itens.append(f"Maior aumento absoluto em <b>{uf_d.index[-1]}</b> ({sinal(uf_d.iloc[-1], 0, ' m³/d')}); "
+                         f"maior redução em <b>{uf_d.index[0]}</b> ({sinal(uf_d.iloc[0], 0, ' m³/d')}).")
+        itens.append(f"<b>{len(entradas)}</b> planta(s) passaram a constar no cadastro e <b>{len(saidas)}</b> deixaram "
+                     f"de constar; {int((comuns > 0).sum())} tiveram ampliação e {int((comuns < 0).sum())}, redução.")
+    itens.append(f"As 4 maiores empresas somam <b>{fmt(cr4, 'pct')}</b> da capacidade e as 10 maiores, "
+                 f"<b>{fmt(cr10, 'pct')}</b> (HHI = {br(hhi)}).")
+    if pool:
+        itens.append(f"Empresas selecionadas: <b>{fmt(pool_ref, 'm3')} m³/d</b>, <b>{fmt(part_ref, 'pct')}</b> do setor"
+                     + (f" ({fmt_var(part_ref, part_comp, 'pp')}{vs})." if mes_comp is not None else "."))
+    destaques(itens)
+
+    c = st.columns(5)
+    c[0].metric(f"Setor (m³/d)", fmt(total_ref, "m3"),
                 None if mes_comp is None else fmt_var(total_ref, total_comp) + vs, delta_color="off")
     c[1].metric("Plantas autorizadas", fmt(cap_ref["cnpj"].nunique()),
                 None if mes_comp is None else f"{cap_ref['cnpj'].nunique() - cap_comp['cnpj'].nunique():+d}{vs}",
                 delta_color="off")
-    c[2].metric("Empresas (raiz do CNPJ ou grupo vinculado)", fmt(len(emp_ref)))
+    c[2].metric("Empresas", fmt(len(emp_ref)), help="Raízes de CNPJ, agrupadas quando há vínculo de grupo.")
     c[3].metric("Selecionadas (m³/d)", fmt(pool_ref, "m3"),
                 None if mes_comp is None else fmt_var(pool_ref, pool_comp) + vs, delta_color="off")
     c[4].metric("Participação das selecionadas", fmt(part_ref, "pct"),
                 None if mes_comp is None else fmt_var(part_ref, part_comp, "pp") + vs, delta_color="off")
 
-    # --- Evolução: setor e participação das selecionadas ------------------------------------------
-    serie = anp.groupby("data")[med].sum()
-    serie_pool = anp[anp["empresa"].isin(pool_set)].groupby("data")[med].sum().reindex(serie.index).fillna(0)
-    part = serie_pool / serie
-    altura = 520
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.12, row_heights=[0.55, 0.45])
-    fig.add_scatter(x=serie.index, y=serie.values, mode="lines", line=dict(color=TINTA, width=1.6), row=1, col=1,
-                    customdata=[fmt(v, "m3") for v in serie.values], showlegend=False,
-                    hovertemplate="%{x|%m/%Y}: %{customdata} m³/d<extra></extra>")
-    fig.add_scatter(x=part.index, y=part.values, mode="lines", line=dict(color=POOL, width=1.6), row=2, col=1,
-                    customdata=[fmt(v, "pct") for v in part.values], showlegend=False,
-                    hovertemplate="%{x|%m/%Y}: %{customdata}<extra></extra>")
-    for r in (1, 2):
-        fig.add_vline(x=mes_ref, line=dict(color=TINTA_3, width=0.8, dash="dash"), row=r, col=1)
-    tema_bw(fig, altura, "Evolução mensal da capacidade autorizada",
-            f"{ROT_MED} · tracejado: mês de referência", fonte="ANP – Painel Dinâmico de Produtores de Etanol",
-            margem=dict(t=105))
-    fig.update_yaxes(tickformat=",.0f", row=1, col=1)
-    fig.update_yaxes(tickformat=".1%", row=2, col=1)
+    # --- Gráfico: capacidade por região (área empilhada) ----------------------------------
+    reg = anp.groupby(["data", "regiao"])[med].sum().unstack().fillna(0)
+    reg = reg[reg.iloc[-1].sort_values(ascending=False).index]
+    fig = go.Figure()
+    for i, r_ in enumerate(reg.columns):
+        fig.add_scatter(x=reg.index, y=reg[r_], name=r_, mode="lines", stackgroup="um",
+                        line=dict(width=0.6, color="white"), fillcolor=CORES_REGIAO[i % len(CORES_REGIAO)],
+                        customdata=[fmt(v, "m3") for v in reg[r_]],
+                        hovertemplate=f"{r_} · %{{x|%m/%Y}}: %{{customdata}} m³/d<extra></extra>")
+    fig.add_vline(x=mes_ref, line=dict(color=TINTA_3, width=0.8, dash="dash"))
+    tema_bw(fig, 460, num.grafico("Capacidade autorizada por região"),
+            f"{ROT_MED}, mensal · tracejado: mês de referência", legenda=True, fonte=FONTE_ANP)
+    fig.update_yaxes(tickformat=",.0f", rangemode="tozero")
     fig.update_xaxes(tickformat="%Y", dtick="M12")
-    faixas_faceta(fig, ["Setor (m³/d)", "Participação das selecionadas no setor"], altura)
     mostrar(fig)
     n_ini = anp[anp["data"] == MESES[0]]["cnpj"].nunique()
-    st.caption(f"O primeiro mês da série ({mes_txt(MESES[0])}) tem {n_ini} plantas, contra "
-               f"{cap_ref['cnpj'].nunique()} em {mes_txt(mes_ref)}. Parte do crescimento inicial reflete a ampliação do "
-               "cadastro na ANP, e não necessariamente novas plantas.")
+    st.caption(f"O primeiro mês da série ({mes_txt(MESES[0])}) tem {n_ini} plantas, contra {cap_ref['cnpj'].nunique()} em "
+               f"{mes_txt(mes_ref)}; parte do crescimento inicial reflete a ampliação do cadastro da ANP.")
 
-    # --- UF e concentração ----------------------------------------------------------------
     c1, c2 = st.columns(2)
+    # --- Gráfico: ponte da capacidade -------------------------------------------------------
+    with c1:
+        if ponte:
+            nomes = [mes_txt(mes_comp)] + [n_.replace(" de ", "<br>de ") for n_ in ponte] + [mes_txt(mes_ref)]
+            vals = [total_comp] + list(ponte.values()) + [total_ref]
+            fig = go.Figure(go.Waterfall(
+                x=nomes, y=vals, measure=["absolute"] + ["relative"] * len(ponte) + ["total"],
+                increasing=dict(marker=dict(color=AUMENTO)), decreasing=dict(marker=dict(color=REDUCAO)),
+                totals=dict(marker=dict(color=TOTAL)), connector=dict(line=dict(color="#BFBFBF", width=0.8)),
+                text=[fmt(v, "m3") if i in (0, len(vals) - 1) else sinal(v, 0, "") for i, v in enumerate(vals)],
+                textposition="outside", textfont=dict(size=11, color=TINTA), cliponaxis=False,
+                hovertemplate="%{x}: %{text} m³/d<extra></extra>",
+            ))
+            acum_p = np.cumsum([total_comp] + list(ponte.values()))
+            lo = min(acum_p.min(), total_ref) * 0.97
+            hi = max(acum_p.max(), total_ref) * 1.03
+            tema_bw(fig, 450, num.grafico("Ponte da capacidade"),
+                    f"m³/d · por planta (CNPJ) · {mes_txt(mes_comp)} → {mes_txt(mes_ref)}", fonte=FONTE_ANP,
+                    margem=dict(b=95))
+            fig.update_yaxes(range=[lo, hi], tickformat=",.0f")
+            fig.update_xaxes(showgrid=False, tickangle=0, tickfont=dict(size=11, color=TINTA))
+            mostrar(fig)
+        else:
+            st.info("Escolha um mês de comparação para ver a ponte da capacidade.")
+
+    # --- Gráfico: curva de concentração ---------------------------------------------------
+    with c2:
+        acum = share.cumsum().values
+        x = np.arange(1, len(acum) + 1)
+        fig = go.Figure()
+        fig.add_scatter(x=x, y=acum, mode="lines", line=dict(color=TINTA, width=1.6), showlegend=False,
+                        customdata=list(zip(share.index, [fmt(v, "pct") for v in acum])),
+                        hovertemplate="%{x} maiores (até %{customdata[0]}): %{customdata[1]}<extra></extra>")
+        for k_, v_ in ((4, cr4), (10, cr10)):
+            fig.add_scatter(x=[k_], y=[v_], mode="markers+text", marker=dict(size=7, color=TINTA), showlegend=False,
+                            text=[f"  {k_} maiores: {fmt(v_, 'pct')}"], textposition="middle right",
+                            textfont=dict(size=11, color=TINTA_2), hoverinfo="skip")
+        pos_sel = [(i + 1, e, acum[i]) for i, e in enumerate(share.index) if e in pool_set]
+        if pos_sel:
+            fig.add_scatter(x=[p_[0] for p_ in pos_sel], y=[p_[2] for p_ in pos_sel], mode="markers", name="Selecionadas",
+                            marker=dict(size=9, color=POOL, line=dict(color="white", width=1)),
+                            customdata=[[p_[1], p_[0]] for p_ in pos_sel],
+                            hovertemplate="%{customdata[0]}: %{customdata[1]}ª maior<extra></extra>")
+        tema_bw(fig, 430, num.grafico("Concentração da capacidade"),
+                "Participação acumulada, da maior para a menor empresa",
+                legenda=bool(pos_sel), fonte=FONTE_ANP)
+        fig.update_xaxes(title_text="Número de empresas (ordenadas por capacidade)", type="log",
+                         tickvals=[1, 2, 5, 10, 20, 50, 100, 200], ticktext=["1", "2", "5", "10", "20", "50", "100", "200"])
+        fig.update_yaxes(tickformat=".0%", range=[0, 1.02])
+        mostrar(fig)
+
+    c1, c2 = st.columns(2)
+    # --- Gráfico: capacidade por estado -----------------------------------------------------
     with c1:
         uf = cap_ref.groupby("uf")[med].sum().sort_values()
         uf = uf[uf > 0]
@@ -455,34 +619,42 @@ with aba_setor:
             fig.add_annotation(x=v_, y=u_, text=f" {fmt(v_ / total_ref, 'pct')}", showarrow=False, xanchor="left",
                                font=dict(size=10.5, color=TINTA_2))
         fig.update_layout(barmode="overlay", bargap=0.3)
-        tema_bw(fig, 120 + 26 * len(uf), "Capacidade por estado", f"{mes_txt(mes_ref)} · % = participação do estado no setor",
-                legenda=True, margem=dict(r=60, l=130))
+        tema_bw(fig, 140 + 25 * len(uf), num.grafico("Capacidade por estado"),
+                f"m³/d · {mes_txt(mes_ref)} · % = participação do estado no setor", legenda=True, fonte=FONTE_ANP,
+                margem=dict(r=60, l=130))
         fig.update_xaxes(tickformat=",.0f", range=[0, uf.max() * 1.15])
         mostrar(fig)
-    with c2:
-        top = emp_ref.head(20).iloc[::-1]
-        share = emp_ref["cap"] / total_ref
-        cr4, cr10 = share.head(4).sum(), share.head(10).sum()
-        hhi = ((share * 100) ** 2).sum()
-        fig = go.Figure()
-        fig.add_bar(y=top.index, x=top["cap"], orientation="h", showlegend=False,
-                    marker_color=[POOL if e in pool_set else SETOR for e in top.index],
-                    customdata=[[fmt(v, "m3"), fmt(v / total_ref, "pct"), p] for v, p in zip(top["cap"], top["plantas"])],
-                    hovertemplate="%{y}<br>%{customdata[0]} m³/d · %{customdata[1]} do setor · %{customdata[2]} planta(s)<extra></extra>")
-        for e_, v_ in top["cap"].items():
-            fig.add_annotation(x=v_, y=e_, text=f" {fmt(v_ / total_ref, 'pct')}", showarrow=False, xanchor="left",
-                               font=dict(size=10.5, color=TINTA_2))
-        tema_bw(fig, 120 + 26 * len(top), "20 maiores empresas por capacidade",
-                f"CR4 = {fmt(cr4, 'pct')} · CR10 = {fmt(cr10, 'pct')} · HHI = {br(hhi, 0)} · azul: selecionadas",
-                margem=dict(r=60, l=230))
-        fig.update_xaxes(tickformat=",.0f", range=[0, top["cap"].max() * 1.18])
-        fig.update_yaxes(tickfont=dict(size=10.5, color=TINTA),
-                         ticktext=[f"<b>{e}</b>" if e in pool_set else e for e in top.index], tickvals=list(top.index))
-        mostrar(fig)
-    st.caption("CR4 e CR10: participação somada das 4 e das 10 maiores empresas. HHI: soma dos quadrados das "
-               "participações (0 a 10.000). Empresas sem vínculo com o Valor 1000 aparecem pela raiz do CNPJ.")
 
-    # --- Porte das plantas -----------------------------------------------------------------
+    # --- Gráfico: composição anidro × hidratado por região ----------------------------------
+    with c2:
+        mx = cap_ref.groupby("regiao")[["anidro", "hidratado"]].sum()
+        mx.loc["Brasil"] = mx.sum()
+        if pool:
+            mx.loc["Selecionadas"] = cap_ref[cap_ref["empresa"].isin(pool_set)][["anidro", "hidratado"]].sum()
+        mx["tot"] = mx["anidro"] + mx["hidratado"]
+        mx = mx[mx["tot"] > 0]
+        ordem_m = [r_ for r_ in mx.drop(index=[i for i in ("Brasil", "Selecionadas") if i in mx.index])
+                   .sort_values("tot").index] + [i for i in ("Selecionadas", "Brasil") if i in mx.index]
+        mx = mx.loc[ordem_m]
+        pa = mx["anidro"] / mx["tot"]
+        fig = go.Figure()
+        fig.add_bar(y=mx.index, x=pa, orientation="h", name="Anidro", marker_color=POOL,
+                    text=[fmt(v, "pct") for v in pa], textposition="inside", insidetextanchor="middle",
+                    textfont=dict(color="white", size=11), hovertemplate="%{y} · anidro: %{text}<extra></extra>")
+        fig.add_bar(y=mx.index, x=1 - pa, orientation="h", name="Hidratado", marker_color="#C9D4DF",
+                    text=[fmt(v, "pct") for v in 1 - pa], textposition="inside", insidetextanchor="middle",
+                    textfont=dict(color=TINTA, size=11), hovertemplate="%{y} · hidratado: %{text}<extra></extra>")
+        fig.update_traces(marker_line_color="white", marker_line_width=1.5)
+        fig.update_layout(barmode="stack", legend_traceorder="normal", bargap=0.35)
+        tema_bw(fig, 140 + 40 * len(mx), num.grafico("Composição da capacidade autorizada"),
+                f"% da soma anidro + hidratado · {mes_txt(mes_ref)}", legenda=True, fonte=FONTE_ANP,
+                margem=dict(l=110))
+        fig.update_xaxes(tickformat=".0%", range=[0, 1])
+        fig.update_yaxes(ticktext=[f"<b>{i}</b>" if i in ("Brasil", "Selecionadas") else i for i in mx.index],
+                         tickvals=list(mx.index))
+        mostrar(fig)
+
+    # --- Gráfico: porte das plantas ---------------------------------------------------------
     plantas = cap_ref[cap_ref[med] > 0]
     pl_pool = plantas[plantas["empresa"].isin(pool_set)]
     r = resumo(plantas[med])
@@ -497,32 +669,92 @@ with aba_setor:
     fig.add_vline(x=r["med"], line=dict(color=TINTA_2, width=1, dash="dash"),
                   annotation_text=f"mediana {fmt(r['med'], 'm3')}", annotation_position="top right",
                   annotation_font=dict(size=10.5, color=TINTA_2))
-    tema_bw(fig, 400, "Porte das plantas", f"{ROT_MED} por planta · {mes_txt(mes_ref)} · "
-            f"{r['n']} plantas · Q1 {fmt(r['q1'], 'm3')} · Q3 {fmt(r['q3'], 'm3')}", legenda=True)
+    tema_bw(fig, 400, num.grafico("Porte das plantas"),
+            f"{ROT_MED} por planta · {mes_txt(mes_ref)} · {r['n']} plantas · Q1 {fmt(r['q1'], 'm3')} · "
+            f"Q3 {fmt(r['q3'], 'm3')}", legenda=True, fonte=FONTE_ANP)
     fig.update_xaxes(title_text="m³/d por planta", tickformat=",.0f")
     fig.update_yaxes(title_text="Número de plantas", rangemode="tozero")
     fig.update_layout(bargap=0.05)
     mostrar(fig)
 
-    # --- Valor 1000: distribuições --------------------------------------------------------
-    st.divider()
-    st.markdown(f"##### Indicadores financeiros · Valor 1000 {info_valor['edicao']} · {', '.join(setor_sel)}")
-    rv = resumo(valor_s["receita"])
-    c = st.columns(5)
-    c[0].metric("Empresas na lista", fmt(len(valor_s)))
-    c[1].metric("Receita somada (R$ MM)", fmt(valor_s["receita"].sum(), "mm"))
-    c[2].metric("Receita mediana (R$ MM)", fmt(rv["med"], "mm"))
-    c[3].metric("Margem líquida mediana", fmt(valor_s["margem"].median(), "pct"))
-    rec_pool = valor_s[valor_s["empresa"].isin(pool_set)]["receita"].sum()
-    c[4].metric("Participação das selecionadas na receita", fmt(rec_pool / valor_s["receita"].sum(), "pct")
-                if valor_s["receita"].sum() else "–")
+    # --- Tabela: maiores empresas ------------------------------------------------------------
+    titulo_tabela("Maiores empresas por capacidade autorizada", f"{mes_txt(mes_ref)} · m³/d · em negrito: selecionadas")
+    top = emp_ref.head(15)
+    mix_top = mix_emp.reindex(top.index)
+    t = pd.DataFrame({
+        "Pos.": range(1, len(top) + 1),
+        "Empresa": top.index,
+        "Capacidade (m³/d)": [fmt(v, "m3") for v in top["cap"]],
+        "Part. setor": [fmt(v / total_ref, "pct") for v in top["cap"]],
+        "Part. acumulada": [fmt(v, "pct") for v in (top["cap"] / total_ref).cumsum()],
+        f"Var.{vs}": [fmt_var(v, emp_comp["cap"].get(e, np.nan)) for e, v in top["cap"].items()],
+        "% anidro": [fmt(a / (a + h), "pct") if (a + h) else "–" for a, h in zip(mix_top["anidro"], mix_top["hidratado"])],
+        "Plantas": top["plantas"].values,
+        "UFs": top["ufs"].values,
+    })
+    sty = t.style.apply(lambda row: ["font-weight: bold" if row["Empresa"] in pool_set else "" for _ in row], axis=1)
+    st.dataframe(sty, hide_index=True, width="stretch")
+    fonte_tabela(FONTE_ANP)
 
+    # --- Tabela: movimentos do período --------------------------------------------------------
+    if mes_comp is not None:
+        titulo_tabela("Principais movimentos de capacidade no período",
+                      f"{mes_txt(mes_comp)} → {mes_txt(mes_ref)} · plantas que entraram ou saíram do cadastro e maiores "
+                      "variações entre plantas presentes nos dois meses")
+        mov = pd.concat([
+            pd.DataFrame({"cnpj": entradas.index, "Movimento": "Entrada", "Variação (m³/d)": entradas.values}),
+            pd.DataFrame({"cnpj": saidas.index, "Movimento": "Saída", "Variação (m³/d)": -saidas.values}),
+            pd.DataFrame({"cnpj": comuns.index, "Movimento": np.where(comuns > 0, "Ampliação", "Redução"),
+                          "Variação (m³/d)": comuns.values}),
+        ])
+        mov = mov[mov["Variação (m³/d)"] != 0]
+        mov["abs"] = mov["Variação (m³/d)"].abs()
+        mov = mov.sort_values("abs", ascending=False).head(15)
+        if mov.empty:
+            st.caption("Sem movimentos no período.")
+        else:
+            ip = info_planta.reindex(mov["cnpj"])
+            t = pd.DataFrame({
+                "Movimento": mov["Movimento"].values, "Empresa": ip["empresa"].values,
+                "Município": ip["municipio"].str.title().values, "UF": ip["uf"].values,
+                "Variação (m³/d)": [sinal(v, 0, "") for v in mov["Variação (m³/d)"]],
+                f"Capacidade em {mes_txt(mes_ref)}": [fmt(cap_ref.set_index("cnpj")[med].get(c_, 0), "m3")
+                                                       for c_ in mov["cnpj"]],
+            })
+            st.dataframe(t, hide_index=True, width="stretch")
+            fonte_tabela(FONTE_ANP)
+            st.caption("Entrada e saída são contadas por CNPJ da planta: uma troca de CNPJ ou de razão social na mesma "
+                       "unidade aparece como uma saída e uma entrada.")
+
+# ======================================================================================
+# 2. DESEMPENHO FINANCEIRO (VALOR 1000)
+# ======================================================================================
+with aba_fin:
+    rv = resumo(valor_s["receita"])
+    n_prej = int((valor_s["lucro"] < 0).sum())
+    rec_tot = valor_s["receita"].sum()
+    rec_pool = valor_s[valor_s["empresa"].isin(pool_set)]["receita"].sum()
+    sel_v = v_ind[v_ind.index.isin(pool_set)]
+    itens = [
+        f"<b>{len(valor_s)}</b> empresas de {', '.join(setor_sel)} no Valor 1000 {info_valor['edicao']}, com receita somada "
+        f"de <b>R$ {fmt(rec_tot / 1000, 'dec')} bilhões</b> no exercício {info_valor['ano_atual']}.",
+        f"Receita mediana de <b>R$ {fmt(rv['med'], 'mm')} milhões</b> e variação mediana da receita de "
+        f"<b>{fmt(valor_s['var_receita'].median(), 'pct_raw')}</b>; "
+        f"{int((valor_s['var_receita'] > 0).sum())} empresas aumentaram a receita e {int((valor_s['var_receita'] < 0).sum())} reduziram.",
+        f"Margem líquida mediana de <b>{fmt(valor_s['margem'].median(), 'pct')}</b>; <b>{n_prej}</b> empresas tiveram prejuízo.",
+    ]
+    if len(sel_v):
+        itens.append(f"Selecionadas: <b>{fmt(rec_pool / rec_tot, 'pct')}</b> da receita do grupo; "
+                     f"{int((sel_v['margem'] > valor_s['margem'].median()).sum())} de {len(sel_v)} com margem acima da "
+                     f"mediana e {int((sel_v['lucro'] < 0).sum())} com prejuízo.")
+    destaques(itens)
+
+    # --- Gráfico: distribuição dos indicadores -------------------------------------------------
     inds = ["receita", "var_receita", "margem", "var_lucro"]
-    ncol, nrow = 2, 2
     altura = 560
-    fig = make_subplots(rows=nrow, cols=ncol, horizontal_spacing=0.06, vertical_spacing=0.24)
+    fig = make_subplots(rows=2, cols=2, horizontal_spacing=0.06, vertical_spacing=0.24)
     for i, k in enumerate(inds):
-        rr, cc = i // ncol + 1, i % ncol + 1
+        rr, cc = i // 2 + 1, i % 2 + 1
         lab, tp, _, log = INDICADORES[k]
         s = v_ind[k].dropna()
         if log:
@@ -532,7 +764,7 @@ with aba_setor:
         fig.add_vrect(x0=r["q1"], x1=r["q3"], fillcolor=IQR, line_width=0, layer="below", row=rr, col=cc)
         fig.add_vline(x=r["med"], line=dict(color=TINTA_2, width=1, dash="dash"), layer="below", row=rr, col=cc)
         xs = s.clip(lo, hi) if not log else s
-        simb = ["triangle-right" if v > hi else "triangle-left" if v < lo else "circle" for v in s]
+        simb = np.array(["triangle-right" if v > hi else "triangle-left" if v < lo else "circle" for v in s])
         em_pool = np.array([e in pool_set for e in s.index])
         rng = np.random.default_rng(7)
         jit = np.where(em_pool, 0.42 + rng.uniform(-0.08, 0.08, len(s)), rng.uniform(-0.6, 0.05, len(s)))
@@ -540,10 +772,8 @@ with aba_setor:
             if not grupo_.any():
                 continue
             fig.add_scatter(
-                x=xs.values[grupo_], y=jit[grupo_], mode="markers", row=rr, col=cc, name=nome_,
-                showlegend=(i == 0),
-                marker=dict(size=tam_, color=cor_, symbol=list(np.array(simb)[grupo_]),
-                            line=dict(color="white", width=0.8)),
+                x=xs.values[grupo_], y=jit[grupo_], mode="markers", row=rr, col=cc, name=nome_, showlegend=(i == 0),
+                marker=dict(size=tam_, color=cor_, symbol=list(simb[grupo_]), line=dict(color="white", width=0.8)),
                 customdata=[[e, fmt(v, tp), quartil(v, s)] for e, v in s[grupo_].items()],
                 hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}<br>%{customdata[2]}<extra></extra>",
             )
@@ -551,53 +781,172 @@ with aba_setor:
             dict(tickformat=".0%") if tp == "pct" else dict(ticksuffix="%", tickformat=",.0f"))
         fig.update_xaxes(range=[np.log10(lo), np.log10(hi)] if log else [lo, hi], row=rr, col=cc, **eixo)
         fig.update_yaxes(range=[-0.8, 0.7], showticklabels=False, ticks="", showgrid=False, row=rr, col=cc)
-    tema_bw(fig, altura, "Distribuição das empresas do setor",
+    tema_bw(fig, altura, num.grafico("Distribuição das empresas por indicador"),
             "Linha de baixo: setor · linha de cima: selecionadas · faixa: 1º a 3º quartil · tracejado: mediana · "
-            "▸◂ valor além da escala (passe o mouse para ver nomes e valores)",
-            fonte=f"Valor 1000 {info_valor['edicao']}", legenda=True, margem=dict(t=115))
+            "▸◂ valor além da escala", fonte=FONTE_VALOR, legenda=True, margem=dict(t=115))
     faixas_faceta(fig, [INDICADORES[k][0] + (" · escala log" if INDICADORES[k][3] else "") for k in inds], altura)
     mostrar(fig)
 
+    c1, c2 = st.columns(2)
+    # --- Gráfico: receita × capacidade (posicionamento, sem ajuste) ------------------------------
+    with c1:
+        d = v_ind[["receita", "cap"]].dropna()
+        d = d[(d["receita"] > 0) & (d["cap"] > 0)]
+        if len(d) >= 2:
+            fig = go.Figure()
+            fig.add_vline(x=d["cap"].median(), line=dict(color=TINTA_3, width=0.8, dash="dash"))
+            fig.add_hline(y=d["receita"].median(), line=dict(color=TINTA_3, width=0.8, dash="dash"))
+            for grupo_, cor_, tam_, nome_ in ((~d.index.isin(pool_set), SETOR, 8, "Setor"),
+                                             (d.index.isin(pool_set), POOL, 11, "Selecionadas")):
+                sub = d[grupo_]
+                if sub.empty:
+                    continue
+                fig.add_scatter(x=sub["cap"], y=sub["receita"], mode="markers", name=nome_,
+                                marker=dict(size=tam_, color=cor_, line=dict(color="white", width=1)),
+                                customdata=[[e, fmt(r_["cap"], "m3"), fmt(r_["receita"], "mm")] for e, r_ in sub.iterrows()],
+                                hovertemplate="<b>%{customdata[0]}</b><br>Capacidade: %{customdata[1]} m³/d"
+                                              "<br>Receita: R$ %{customdata[2]} MM<extra></extra>")
+            lx, hx = d["cap"].min() / 1.5, d["cap"].max() * 1.5
+            ly, hy = d["receita"].min() / 1.5, d["receita"].max() * 1.5
+            sel_d = d[d.index.isin(pool_set)]
+            W, H = 620, 330
+            pxs = [(np.log10(v) - np.log10(lx)) / (np.log10(hx) - np.log10(lx)) * W for v in d["cap"]]
+            pys = [H - (np.log10(v) - np.log10(ly)) / (np.log10(hy) - np.log10(ly)) * H for v in d["receita"]]
+            idx_sel = [i for i, e in enumerate(d.index) if e in pool_set]
+            offs = rotulos_sem_sobreposicao([pxs[i] for i in idx_sel] + [pxs[i] for i in range(len(d)) if i not in idx_sel],
+                                            [pys[i] for i in idx_sel] + [pys[i] for i in range(len(d)) if i not in idx_sel],
+                                            list(sel_d.index) + [""] * (len(d) - len(idx_sel)), W, H)[:len(idx_sel)]
+            for (e, r_), (ox, oy) in zip(sel_d.iterrows(), offs):
+                fig.add_annotation(x=np.log10(r_["cap"]), y=np.log10(r_["receita"]), text=e, ax=ox, ay=oy,
+                                   showarrow=True, arrowhead=0, arrowwidth=0.6, standoff=6,
+                                   arrowcolor="#9A9A9A" if (abs(ox) > 25 or abs(oy) > 20) else "rgba(0,0,0,0)",
+                                   font=dict(size=10.5, color=POOL))
+            tema_bw(fig, 480, num.grafico("Receita × capacidade autorizada"),
+                    f"Escalas log · tracejado: medianas · {len(d)} empresas", legenda=True,
+                    fonte=f"{FONTE_VALOR}; {FONTE_ANP}")
+            fig.update_xaxes(title_text="Capacidade (m³/d)", range=[np.log10(lx), np.log10(hx)], **ticks_log(lx, hx))
+            fig.update_yaxes(title_text="Receita líquida (R$ MM)", range=[np.log10(ly), np.log10(hy)], **ticks_log(ly, hy))
+            mostrar(fig)
+
+    # --- Gráfico: posição no ranking (slope chart) -----------------------------------------------
+    with c2:
+        d = sel_v[["class_ant", "class_atual"]].dropna()
+        if d.empty:
+            st.info("Sem ranking comparável para as empresas selecionadas.")
+        else:
+            fig = go.Figure()
+            a0n, a1n = str(info_valor["ano_ant"]), str(info_valor["ano_atual"])
+            for e, r_ in d.iterrows():
+                dif = r_["class_ant"] - r_["class_atual"]
+                cor_ = AUMENTO if dif > 0 else REDUCAO if dif < 0 else TOTAL
+                fig.add_scatter(x=[a0n, a1n], y=[r_["class_ant"], r_["class_atual"]], mode="lines+markers",
+                                line=dict(color=cor_, width=1.8), marker=dict(size=8, color=cor_), showlegend=False,
+                                cliponaxis=False, hovertemplate=f"{e}: %{{y}}º em %{{x}}<extra></extra>")
+
+            def espalhar(vals, gap):
+                """Afasta verticalmente rótulos muito próximos, mantendo a ordem."""
+                ordem_ = np.argsort(vals)
+                pos = np.array(vals, dtype=float)
+                for j in range(1, len(ordem_)):
+                    a_, b_ = ordem_[j - 1], ordem_[j]
+                    if pos[b_] - pos[a_] < gap:
+                        pos[b_] = pos[a_] + gap
+                return pos
+
+            faixa_y = max(d.max().max() - d.min().min(), 1)
+            gap = faixa_y * 0.06
+            for col_, xi, anc, fn in (("class_atual", 1, "left", lambda e, r_: f"{fmt(r_['class_atual'])}º {e} "
+                                       f"({sinal(r_['class_ant'] - r_['class_atual'], 0, '')})"),
+                                      ("class_ant", 0, "right", lambda e, r_: f"{fmt(r_['class_ant'])}º")):
+                ys = espalhar(d[col_].values, gap)
+                for (e, r_), yv in zip(d.iterrows(), ys):
+                    fig.add_annotation(x=xi, y=yv, text=fn(e, r_), showarrow=False, xanchor=anc,
+                                       xshift=10 if anc == "left" else -10, font=dict(size=10.5, color=TINTA))
+            tema_bw(fig, 480, num.grafico("Posição no ranking Valor 1000"),
+                    f"Selecionadas · azul: subiu · vermelho: caiu", fonte=FONTE_VALOR, margem=dict(r=210, l=70))
+            fig.update_yaxes(autorange="reversed", title_text="Posição (1 = maior receita)", tickformat=",.0f")
+            fig.update_xaxes(type="category", showgrid=False, range=[-0.35, 1.05])
+            mostrar(fig)
+
+    # --- Tabela: estatísticas do setor -----------------------------------------------------------
+    titulo_tabela("Estatísticas descritivas do setor", f"{', '.join(setor_sel)} · Valor 1000 {info_valor['edicao']}")
     tab = []
-    for k in ["receita", "var_receita", "lucro", "var_lucro", "margem"]:
+    for k in ["receita", "var_receita", "lucro", "var_lucro", "margem", "rec_cap"]:
         lab, tp, _, _ = INDICADORES[k]
-        rs, rp = resumo(v_ind[k]), resumo(v_ind.loc[v_ind.index.isin(pool_set), k])
-        tab.append({"Indicador": lab, "n setor": rs["n"], "Mín": fmt(rs["mn"], tp), "1º quartil": fmt(rs["q1"], tp),
-                    "Mediana setor": fmt(rs["med"], tp), "3º quartil": fmt(rs["q3"], tp), "Máx": fmt(rs["mx"], tp),
+        base_s = serie_setor(k)
+        rs, rp = resumo(base_s), resumo(v_ind.loc[v_ind.index.isin(pool_set), k])
+        tab.append({"Indicador": lab, "n": rs["n"], "Mín": fmt(rs["mn"], tp), "1º quartil": fmt(rs["q1"], tp),
+                    "Mediana": fmt(rs["med"], tp), "3º quartil": fmt(rs["q3"], tp), "Máx": fmt(rs["mx"], tp),
                     "Mediana selecionadas": fmt(rp["med"], tp),
-                    "Selecionadas acima da mediana do setor": f"{int((v_ind.loc[v_ind.index.isin(pool_set), k] > rs['med']).sum())} de {rp['n']}"})
+                    "Selecionadas acima da mediana": f"{int((v_ind.loc[v_ind.index.isin(pool_set), k] > rs['med']).sum())} de {rp['n']}"})
     st.dataframe(pd.DataFrame(tab), hide_index=True, width="stretch")
+    fonte_tabela(FONTE_VALOR)
+
+    # --- Tabela: ranking completo ------------------------------------------------------------------
+    titulo_tabela("Empresas do setor no Valor 1000", "Ordenadas pela receita · em negrito: selecionadas")
+    vt = v_ind.sort_values("receita", ascending=False)
+    t = pd.DataFrame({
+        f"Rank {info_valor['ano_atual']}": [fmt(v) for v in vt["class_atual"]],
+        f"Rank {info_valor['ano_ant']}": [fmt(v) for v in vt["class_ant"]],
+        "Empresa": vt.index, "Sede": vt["sede"].values,
+        "Receita (R$ MM)": [fmt(v, "mm") for v in vt["receita"]],
+        "Var. receita": [fmt(v, "pct_raw") for v in vt["var_receita"]],
+        "Lucro (R$ MM)": [fmt(v, "mm") for v in vt["lucro"]],
+        "Margem": [fmt(v, "pct") for v in vt["margem"]],
+        "Capacidade (m³/d)": [fmt(v, "m3") for v in vt["cap"]],
+    })
+    sty = t.style.apply(lambda row: ["font-weight: bold; background-color: #EEF2F6" if row["Empresa"] in pool_set
+                                     else "" for _ in row], axis=1)
+    st.dataframe(sty, hide_index=True, width="stretch", height=420)
+    fonte_tabela(f"{FONTE_VALOR}; capacidade: {FONTE_ANP}, {mes_txt(mes_ref)}")
 
 # ======================================================================================
-# 2. MEU POOL
+# 3. EMPRESAS SELECIONADAS
 # ======================================================================================
 with aba_pool:
     if not pool:
         st.info("Escolha as empresas na barra lateral.")
     else:
         p = v_ind.loc[[e for e in pool if e in v_ind.index]]
-        st.markdown(f"##### Resumo das empresas selecionadas · capacidade em {mes_txt(mes_ref)}")
-        resumo_tab = pd.DataFrame({
-            "Empresa": p.index,
-            "Sede": p["sede"],
-            f"Ranking {info_valor['ano_atual']}": [fmt(v) + "º" if pd.notna(v) else "–" for v in p["class_atual"]],
-            f"Ranking {info_valor['ano_ant']}": [fmt(v) + "º" if pd.notna(v) else "–" for v in p["class_ant"]],
-            "Receita (R$ MM)": [fmt(v, "mm") for v in p["receita"]],
-            "Var. receita": [fmt(v, "pct_raw") for v in p["var_receita"]],
-            "Lucro (R$ MM)": [fmt(v, "mm") for v in p["lucro"]],
-            "Var. lucro": [fmt(v, "pct_raw") for v in p["var_lucro"]],
-            "Margem": [fmt(v, "pct") for v in p["margem"]],
-            "Capacidade (m³/d)": [fmt(v, "m3") for v in p["cap"]],
-            "Var. capacidade": [fmt(v, "pct_raw") for v in p["var_cap"]],
-            "Part. no setor": [fmt(v, "pct") for v in p["part"]],
-            "Plantas": [fmt(v) for v in p["plantas"]],
-            "UFs": p["ufs"].fillna("–"),
-        }).reset_index(drop=True)
-        st.dataframe(resumo_tab, hide_index=True, width="stretch")
-        st.caption(f"Variação da capacidade: {mes_txt(mes_ref)} vs {mes_txt(mes_comp) if mes_comp is not None else '—'}. "
-                   "Empresas sem vínculo na ANP aparecem com “–” na capacidade (ver aba Dados e vínculos).")
 
-        # --- Selecionadas × setor: um indicador ----------------------------------------------------
+        # --- Tabela comparativa entre pares (formato de relatório de crédito) --------------------
+        titulo_tabela("Comparação entre pares",
+                      f"Exercício {info_valor['ano_atual']} (Valor 1000) e capacidade em {mes_txt(mes_ref)} (ANP) · "
+                      "última coluna: mediana da referência do setor")
+        linhas = [
+            ("Escala", "Receita líquida (R$ MM)", "receita", "mm"),
+            ("Escala", f"Capacidade (m³/d)", "cap", "m3"),
+            ("Escala", "Participação na capacidade do setor", "part", "pct"),
+            ("Escala", "Plantas", "plantas", "num"),
+            ("Resultado", "Lucro líquido (R$ MM)", "lucro", "mm"),
+            ("Resultado", "Margem líquida", "margem", "pct"),
+            ("Crescimento", "Variação da receita", "var_receita", "pct_raw"),
+            ("Crescimento", "Variação do lucro", "var_lucro", "pct_raw"),
+            ("Crescimento", f"Variação da capacidade{vs if mes_comp is not None else ''}", "var_cap", "pct_raw"),
+            ("Ranking", f"Posição {info_valor['ano_atual']}", "class_atual", "num"),
+            ("Ranking", f"Posição {info_valor['ano_ant']}", "class_ant", "num"),
+            ("Perfil", "% anidro na capacidade", "pct_anidro", "pct"),
+            ("Perfil", "Receita por capacidade (R$ mil por m³/d)", "rec_cap", "dec"),
+        ]
+        ref_med = {"receita": v_ind["receita"], "cap": emp_ref["cap"], "part": emp_ref["cap"] / total_ref,
+                   "plantas": emp_ref["plantas"], "lucro": v_ind["lucro"], "margem": v_ind["margem"],
+                   "var_receita": v_ind["var_receita"], "var_lucro": v_ind["var_lucro"], "var_cap": serie_setor("var_cap"),
+                   "class_atual": None, "class_ant": None, "pct_anidro": v_ind["pct_anidro"], "rec_cap": v_ind["rec_cap"]}
+        tab = []
+        for grupo_, lab, k, tp in linhas:
+            linha = {"Bloco": grupo_, "Indicador": lab}
+            for e in p.index:
+                linha[e] = fmt(p.at[e, k], tp)
+            linha["Mediana do setor"] = fmt(pd.Series(ref_med[k]).median(), tp) if ref_med[k] is not None else "–"
+            tab.append(linha)
+        tab = pd.DataFrame(tab)
+        sty = tab.style.set_properties(subset=["Mediana do setor"], **{"background-color": "#F2F2F2", "font-style": "italic"})
+        st.dataframe(sty, hide_index=True, width="stretch", height=38 + 35 * len(tab))
+        fonte_tabela(f"{FONTE_VALOR}; {FONTE_ANP}")
+        st.caption("Mediana do setor: capacidade, participação, plantas e variação da capacidade usam todas as empresas "
+                   "da ANP; os demais indicadores usam as empresas do Valor 1000 do setor escolhido.")
+
+        # --- Gráfico: um indicador × setor --------------------------------------------------------
         st.divider()
         k = st.selectbox("Comparar as empresas com o setor em", list(INDICADORES), format_func=lambda x: INDICADORES[x][0],
                          index=0, key="ind_pool")
@@ -629,35 +978,23 @@ with aba_pool:
                 fig.add_annotation(x=1.01, xref="paper", y=e, yref="y", xanchor="left", showarrow=False,
                                    text=f"<b>{fmt(v, tp)}</b>  <span style='color:{TINTA_3}'>{posicao(v, s_setor)}</span>",
                                    font=dict(size=11, color=TINTA))
-            tema_bw(fig, 150 + 42 * len(d), lab,
-                    f"Faixa cinza: 1º a 3º quartil do setor · tracejado: mediana do setor ({fmt(r['med'], tp)}) · "
-                    f"n setor = {r['n']}", margem=dict(r=190, l=200))
+            tema_bw(fig, 160 + 42 * len(d), num.grafico(lab),
+                    f"Faixa cinza: 1º a 3º quartil do setor · tracejado: mediana ({fmt(r['med'], tp)}) · n setor = {r['n']}",
+                    fonte=FONTE_VALOR if INDICADORES[k][2] != "anp" else FONTE_ANP, margem=dict(r=190, l=200))
             eixo = ticks_log(lo, hi) if log else (
                 dict(tickformat=".0%") if tp == "pct" else dict(ticksuffix="%") if tp == "pct_raw" else dict(tickformat=",.0f"))
             fig.update_xaxes(range=[np.log10(lo), np.log10(hi)] if log else [lo, hi], **eixo)
             fig.update_yaxes(tickfont=dict(size=12, color=TINTA))
             mostrar(fig)
-            st.caption(f"Referência do setor: {base_txt(k)}. Posição: ordem do maior para o menor valor. "
-                       "▸◂ = valor além da escala do gráfico.")
+            st.caption(f"Referência do setor: {base_txt(k)}. Posição: ordem do maior para o menor. ▸◂ = além da escala.")
 
-        # --- Posição das selecionadas em todos os indicadores ----------------------------------------
-        st.markdown("##### Posição de cada empresa no setor")
-        linhas = []
-        for e in p.index:
-            linha = {"Empresa": e}
-            for k2, (lab2, tp2, _, _) in INDICADORES.items():
-                linha[lab2] = quartil(p.at[e, k2], serie_setor(k2))
-            linhas.append(linha)
-        st.dataframe(pd.DataFrame(linhas), hide_index=True, width="stretch")
-        st.caption("Posição pelos quartis da distribuição do setor em cada indicador (mesmas referências do gráfico acima).")
-
-        # --- Evolução da capacidade de cada empresa ------------------------------------------
+        # --- Gráfico: evolução da capacidade (facetas) ------------------------------------------------
         st.divider()
         com_cap = [e for e in p.index if (anp["empresa"] == e).any()]
         if com_cap:
             ncol = 3
             nrow = int(np.ceil(len(com_cap) / ncol))
-            altura = 210 * nrow + 140
+            altura = 210 * nrow + 150
             fig = make_subplots(rows=nrow, cols=ncol, horizontal_spacing=0.07, vertical_spacing=0.32 / nrow * 1.4)
             for i, e in enumerate(com_cap):
                 rr, cc = i // ncol + 1, i % ncol + 1
@@ -668,14 +1005,14 @@ with aba_pool:
                 fig.add_vline(x=mes_ref, line=dict(color=TINTA_3, width=0.8, dash="dash"), row=rr, col=cc)
                 fig.update_yaxes(tickformat=",.0f", rangemode="tozero", row=rr, col=cc)
                 fig.update_xaxes(tickformat="%Y", dtick="M24", row=rr, col=cc)
-            tema_bw(fig, altura, "Evolução da capacidade autorizada por empresa", f"{ROT_MED} · escala própria em cada painel",
-                    fonte="ANP – Painel Dinâmico de Produtores de Etanol", margem=dict(t=115))
+            tema_bw(fig, altura, num.grafico("Evolução da capacidade autorizada por empresa"),
+                    f"{ROT_MED} · escala própria em cada painel", fonte=FONTE_ANP, margem=dict(t=115))
             faixas_faceta(fig, com_cap, altura)
             mostrar(fig)
 
-        # --- Plantas das selecionadas -----------------------------------------------------------------
-        st.markdown(f"##### Plantas das empresas selecionadas na ANP · {mes_txt(mes_ref)}")
+        # --- Tabela: plantas ---------------------------------------------------------------------------
         pl = cap_ref[cap_ref["empresa"].isin(pool_set)].sort_values(["empresa", "uf", "municipio"])
+        titulo_tabela("Plantas das empresas selecionadas", f"Cadastro da ANP em {mes_txt(mes_ref)}")
         if pl.empty:
             st.info("Nenhuma planta das empresas selecionadas no mês de referência.")
         else:
@@ -685,6 +1022,7 @@ with aba_pool:
                 "Anidro (m³/d)": [fmt(v, "m3") for v in pl["anidro"]],
                 "Hidratado (m³/d)": [fmt(v, "m3") for v in pl["hidratado"]],
             }), hide_index=True, width="stretch")
+            fonte_tabela(FONTE_ANP)
 
 # ======================================================================================
 # 3. DADOS E VÍNCULOS
