@@ -70,7 +70,11 @@ div[data-testid="stDownloadButton"] button {{ font-size: 12.5px; padding: 2px 12
 .note {{ font-family: 'Newsreader', Georgia, serif; font-size: 17px; color: #3A3E44; line-height: 1.6; max-width: 820px; }}
 .h2 {{ font-size: 26px; font-weight: 700; color: {INK}; letter-spacing: -0.015em; margin: 36px 0 10px; padding-top: 26px; border-top: 1px solid {LINE}; }}
 .sumline {{ font-size: 14px; color: {MUTED}; margin: 6px 0 12px; }}
-div[data-testid="stTabs"] button p {{ font-size: 15px; font-weight: 500; }}
+[role="tablist"] {{ gap: 6px; border-bottom: 2px solid {LINE}; margin-bottom: 10px; }}
+[data-testid="stTab"], [role="tab"] {{ padding: 12px 22px !important; min-height: 52px; border-radius: 6px 6px 0 0; }}
+[data-testid="stTab"] p, [role="tab"] p {{ font-size: 18px !important; font-weight: 600 !important; }}
+[data-testid="stTab"][aria-selected="true"], [role="tab"][aria-selected="true"] {{ background: #EEF3FA; }}
+[data-testid="stTab"][aria-selected="true"] p, [role="tab"][aria-selected="true"] p {{ color: {DESTAQUE} !important; }}
 div[data-testid="stDataFrame"] {{ border-top: 1px solid {INK}; }}
 @media (max-width: 640px) {{
   .block-container {{ padding: 2.6rem 0.9rem 2rem; }}
@@ -82,6 +86,8 @@ div[data-testid="stDataFrame"] {{ border-top: 1px solid {INK}; }}
   .figt {{ font-size: 16px; }}
   .figs, .note {{ font-size: 14.5px; }}
   .h2 {{ font-size: 20px; margin-top: 26px; padding-top: 18px; }}
+  [data-testid="stTab"], [role="tab"] {{ padding: 8px 12px !important; min-height: 44px; }}
+  [data-testid="stTab"] p, [role="tab"] p {{ font-size: 15px !important; }}
 }}
 </style>
 """,
@@ -532,32 +538,43 @@ aba_geral, aba_rank, aba_cap, aba_mon, aba_valor = st.tabs(
 # Visão geral
 # ---------------------------------------------------------------------------
 with aba_geral:
-    # Capacidade autorizada × receita
+    # ---------------- Figura: capacidade autorizada × receita, com a linha de receita por capacidade ----------------
     d = ind[["cap", "receita", "no_setor"]].dropna(subset=["cap", "receita"])
     d = d[(d["no_setor"] | d.index.isin(mon)) & (d["cap"] > 0) & (d["receita"] > 0)]
     if len(d) >= 2:
         ref = d[d["no_setor"]]
         mx, my = ref["cap"].median(), ref["receita"].median()
+        rc_med = (ref["receita"] * 1000 / ref["cap"]).median()          # R$ mil por m³/d
         dm = d[d.index.isin(mon)]
-        acima = int(((dm["cap"] >= mx) & (dm["receita"] >= my)).sum())
-        legenda_fig(f"{acima} das {len(dm)} usinas monitoradas estão acima das duas medianas" if len(dm)
-                    else "Capacidade autorizada e receita das empresas do setor",
-                    f"Capacidade autorizada ({MEDIDAS[med].lower()}, m³/d) e receita líquida (R$ milhões), escalas "
-                    f"logarítmicas. Linhas tracejadas: medianas do setor")
+        acima_linha = int((dm["receita"] * 1000 / dm["cap"] > rc_med).sum())
+        legenda_fig(f"{acima_linha} das {len(dm)} usinas monitoradas geram mais receita por m³/d do que a mediana do setor"
+                    if len(dm) else "Capacidade autorizada e receita das empresas do setor",
+                    f"Capacidade autorizada ({MEDIDAS[med].lower()}, m³/d) e receita líquida (R$ milhões), escalas logarítmicas. "
+                    f"Linha contínua: receita por capacidade mediana do setor (R$ {num_br(rc_med, 0)} mil por m³/d); "
+                    f"acima dela, mais receita para o mesmo parque. Tracejado: medianas")
         lx, hx = d["cap"].min() / 1.6, d["cap"].max() * 1.6
         ly, hy = d["receita"].min() / 1.6, d["receita"].max() * 1.6
         fig = go.Figure()
-        fig.add_vline(x=mx, line=dict(color=MUTED, width=1, dash="dash"))
-        fig.add_hline(y=my, line=dict(color=MUTED, width=1, dash="dash"))
+        fig.add_vline(x=mx, line=dict(color="#C9CDD2", width=1, dash="dash"))
+        fig.add_hline(y=my, line=dict(color="#C9CDD2", width=1, dash="dash"))
+        gx = np.geomspace(lx, hx, 60)
+        gy = rc_med * gx / 1000
+        ok = (gy >= ly) & (gy <= hy)
+        fig.add_scatter(x=gx[ok], y=gy[ok], mode="lines", line=dict(color=INK, width=1.4), name="Receita por capacidade mediana",
+                        hoverinfo="skip")
+        if ok.any():
+            fig.add_annotation(x=np.log10(gx[ok][-1]), y=np.log10(gy[ok][-1]), text=f"R$ {num_br(rc_med, 0)} mil por m³/d",
+                               showarrow=False, xanchor="right", yanchor="bottom", yshift=4, font=dict(size=11.5, color=INK))
         for grupo_, cor_, tam_, nome_ in ((~d.index.isin(mon), MID, 9, "Setor"),
                                          (d.index.isin(mon), DESTAQUE, 13, "Usinas monitoradas")):
             sub = d[grupo_]
             if len(sub):
                 fig.add_scatter(x=sub["cap"], y=sub["receita"], mode="markers", name=nome_,
                                 marker=dict(size=tam_, color=cor_, opacity=0.9, line=dict(color="white", width=1)),
-                                customdata=[[e, num_br(r_["cap"]), num_br(r_["receita"], 1)] for e, r_ in sub.iterrows()],
+                                customdata=[[e, num_br(r_["cap"]), num_br(r_["receita"], 1),
+                                             num_br(r_["receita"] * 1000 / r_["cap"], 0)] for e, r_ in sub.iterrows()],
                                 hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]} m³/d<br>R$ %{customdata[2]} mi"
-                                              "<extra></extra>")
+                                              "<br>R$ %{customdata[3]} mil por m³/d<extra></extra>")
         W, H = 1000, 420
         tx = lambda v: (np.log10(v) - np.log10(lx)) / (np.log10(hx) - np.log10(lx)) * W
         ty = lambda v: H - (np.log10(v) - np.log10(ly)) / (np.log10(hy) - np.log10(ly)) * H
@@ -573,21 +590,124 @@ with aba_geral:
         fig.update_xaxes(title="Capacidade autorizada (m³/d)", range=[np.log10(lx), np.log10(hx)], showgrid=True,
                          gridcolor="#EEF0F2", **ticks_log(lx, hx))
         fig.update_yaxes(title="Receita líquida (R$ milhões)", range=[np.log10(ly), np.log10(hy)], **ticks_log(ly, hy))
-        dados = d.reset_index().rename(columns={"index": "Empresa", "empresa": "Empresa", "cap": "Capacidade (m³/d)",
-                                                "receita": "Receita (R$ mi)", "no_setor": "No setor"})
-        mostrar(estilo(fig, 520), dados, "capacidade_receita")
-        fonte(f"{FONTE_VALOR}; {FONTE_ANP}, {mes_txt(mes_ref)}.")
+        dados = d.assign(rc=d["receita"] * 1000 / d["cap"]).reset_index().rename(columns={
+            "index": "Empresa", "empresa": "Empresa", "cap": "Capacidade (m³/d)", "receita": "Receita (R$ mi)",
+            "rc": "Receita por capacidade (R$ mil por m³/d)", "no_setor": "No setor"})
+        mostrar(estilo(fig, 540), dados, "capacidade_receita")
+        fonte(f"{FONTE_VALOR}; {FONTE_ANP}, {mes_txt(mes_ref)}. A capacidade da ANP é só de etanol: usinas com mix "
+              "voltado ao açúcar tendem a ficar acima da linha.")
 
+    # ---------------- Tabela: comparativo das usinas monitoradas ----------------
+    if monitoradas:
+        legenda_tab("Indicadores e capacidade produtiva das usinas monitoradas",
+                    f"Grupo “{nome_grupo}” · Valor 1000 {info['edicao']} (exercício {info['ano_atual']}) e ANP "
+                    f"({mes_txt(mes_ref)}) · última coluna: mediana do setor")
+        p = ind.reindex([e for e in monitoradas if e in ind.index])
+        mix = emp_ref[["anidro", "hidratado"]].reindex(p.index)
+        setor_cap = ind[ind["cap"].notna()]
+        linhas = [
+            ("Receita líquida (R$ mi)", p["receita"], lambda v: num_br(v, 1), setor["receita"].median()),
+            ("Variação da receita", p["var_receita"], lambda v: pct(v, fracao=False), setor["var_receita"].median()),
+            ("Lucro líquido (R$ mi)", p["lucro"], lambda v: num_br(v, 1), setor["lucro"].median()),
+            ("Variação do lucro", p["var_lucro"], lambda v: pct(v, fracao=False), setor["var_lucro"].median()),
+            ("Margem líquida", p["margem"], pct, setor["margem"].median()),
+            (f"Posição no Valor 1000 ({info['ano_atual']})", p["class_atual"], lambda v: f"{num_br(v)}º", None),
+            (f"Capacidade autorizada – {MEDIDAS[med].lower()} (m³/d)", p["cap"], num_br, setor_cap["cap"].median()),
+            ("Capacidade de anidro (m³/d)", mix["anidro"], num_br, emp_ref["anidro"].median()),
+            ("Capacidade de hidratado (m³/d)", mix["hidratado"], num_br, emp_ref["hidratado"].median()),
+            (f"Variação da capacidade vs {mes_txt(mes_comp) if mes_comp is not None else '—'}", p["var_cap"],
+             lambda v: pct(v, fracao=False), setor_cap["var_cap"].median()),
+            ("Participação na capacidade do setor", p["part"], lambda v: pct(v, 2), setor_cap["part"].median()),
+            ("Plantas autorizadas", p["plantas"], num_br, emp_ref["plantas"].median()),
+            ("% anidro na capacidade", mix["anidro"] / (mix["anidro"] + mix["hidratado"]), pct,
+             (emp_ref["anidro"] / (emp_ref["anidro"] + emp_ref["hidratado"])).median()),
+            ("Receita por capacidade (R$ mil por m³/d)", p["rec_cap"], lambda v: num_br(v, 0), setor["rec_cap"].median()),
+        ]
+        comp = pd.DataFrame([{"Indicador": nome_, **{e: fn(serie_.get(e, np.nan)) for e in p.index},
+                              "Mediana do setor": fn(medv) if medv is not None else "—"}
+                             for nome_, serie_, fn, medv in linhas])
+        st.dataframe(comp.style.set_properties(subset=["Mediana do setor"],
+                                               **{"background-color": "#F2F3F5", "font-style": "italic"}),
+                     hide_index=True, width="stretch", height=38 + 35 * len(comp),
+                     column_config={"Indicador": st.column_config.TextColumn(width="medium")})
+        buf = io.BytesIO()
+        comp.to_excel(buf, index=False, sheet_name="dados")
+        st.download_button("Baixar tabela (Excel)", buf.getvalue(), file_name="usinas_comparativo_monitoradas.xlsx",
+                           key="dl_comp_mon", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.markdown('<div class="sumline">Medianas: indicadores financeiros entre as empresas do setor no Valor 1000; '
+                    'capacidade, plantas e % anidro entre todas as empresas com capacidade na ANP.</div>',
+                    unsafe_allow_html=True)
+        fonte(f"{FONTE_VALOR}; {FONTE_ANP}.")
+
+    # ---------------- Figura: dispersão das monitoradas por receita, lucro e margem ----------------
+    dd = ind[["receita", "lucro", "margem", "no_setor"]].dropna(subset=["receita", "margem"])
+    dd = dd[(dd["no_setor"] | dd.index.isin(mon)) & (dd["receita"] > 0)]
+    dmon = dd[dd.index.isin(mon)]
+    if len(dmon):
+        ref = dd[dd["no_setor"]]
+        mr, mmg = ref["receita"].median(), ref["margem"].median()
+        n_acima = int((dmon["margem"] > mmg).sum())
+        n_prej = int((dmon["lucro"] < 0).sum())
+        legenda_fig(f"{n_acima} das {len(dmon)} usinas monitoradas têm margem acima da mediana do setor"
+                    + (f"; {n_prej} registraram prejuízo" if n_prej else ""),
+                    f"Receita líquida (R$ milhões, escala logarítmica) e margem líquida, exercício {info['ano_atual']}. "
+                    "Tamanho do círculo: lucro ou prejuízo em valor absoluto; círculo vazado vermelho: prejuízo. "
+                    "Tracejado: medianas do setor")
+        lx, hx = dd["receita"].min() / 1.5, dd["receita"].max() * 1.5
+        my0, my1 = dd["margem"].min(), dd["margem"].max()
+        pad = (my1 - my0) * 0.12 or 0.02
+        ly, hy = my0 - pad, my1 + pad
+        lmax = dd["lucro"].abs().max() or 1
+        tam = lambda v: 10 + 34 * (abs(v) / lmax) ** 0.5 if pd.notna(v) else 10
+        fig = go.Figure()
+        fig.add_vline(x=mr, line=dict(color="#C9CDD2", width=1, dash="dash"))
+        fig.add_hline(y=mmg, line=dict(color="#C9CDD2", width=1, dash="dash"))
+        fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+        sset = dd[~dd.index.isin(mon)]
+        if len(sset):
+            fig.add_scatter(x=sset["receita"], y=sset["margem"], mode="markers", name="Setor",
+                            marker=dict(size=[tam(v) for v in sset["lucro"]], color="rgba(181,185,191,0.45)",
+                                        line=dict(color="white", width=1)),
+                            customdata=[[e, num_br(r_["receita"], 1), num_br(r_["lucro"], 1), pct(r_["margem"])]
+                                        for e, r_ in sset.iterrows()],
+                            hovertemplate="<b>%{customdata[0]}</b><br>Receita: R$ %{customdata[1]} mi<br>Lucro: R$ "
+                                          "%{customdata[2]} mi<br>Margem: %{customdata[3]}<extra></extra>")
+        for nome_, sub, preench in (("Usinas monitoradas – lucro", dmon[dmon["lucro"] >= 0], True),
+                                    ("Usinas monitoradas – prejuízo", dmon[dmon["lucro"] < 0], False)):
+            if len(sub):
+                fig.add_scatter(x=sub["receita"], y=sub["margem"], mode="markers", name=nome_,
+                                marker=dict(size=[tam(v) for v in sub["lucro"]],
+                                            color=DESTAQUE if preench else "rgba(255,255,255,0.6)",
+                                            line=dict(color="white" if preench else NEGATIVO, width=1 if preench else 2)),
+                                customdata=[[e, num_br(r_["receita"], 1), num_br(r_["lucro"], 1), pct(r_["margem"])]
+                                            for e, r_ in sub.iterrows()],
+                                hovertemplate="<b>%{customdata[0]}</b><br>Receita: R$ %{customdata[1]} mi<br>Lucro: R$ "
+                                              "%{customdata[2]} mi<br>Margem: %{customdata[3]}<extra></extra>")
+        W, H = 1000, 420
+        tx = lambda v: (np.log10(v) - np.log10(lx)) / (np.log10(hx) - np.log10(lx)) * W
+        ty = lambda v: H - (v - ly) / (hy - ly) * H
+        rot = list(dmon.index) + [e for e in dd.index if e not in mon]
+        rotulo_txt = {e: f"{e} ({mm(dd.at[e, 'lucro'])})" for e in dmon.index}
+        for e, (ox, oy) in zip(rot, rotulos_sem_sobreposicao([tx(dd.at[e, "receita"]) for e in rot],
+                                                            [ty(dd.at[e, "margem"]) for e in rot],
+                                                            [rotulo_txt.get(e, "") for e in rot], W, H)):
+            if e in mon:
+                fig.add_annotation(x=np.log10(dd.at[e, "receita"]), y=dd.at[e, "margem"],
+                                   text=rotulo_txt[e], ax=ox, ay=oy, showarrow=True,
+                                   arrowhead=0, arrowwidth=0.6, standoff=9, arrowcolor=MUTED,
+                                   font=dict(size=11.5, color=DESTAQUE if dd.at[e, "lucro"] >= 0 else NEGATIVO))
+        fig.update_xaxes(title="Receita líquida (R$ milhões)", range=[np.log10(lx), np.log10(hx)], showgrid=True,
+                         gridcolor="#EEF0F2", **ticks_log(lx, hx))
+        fig.update_yaxes(title="Margem líquida", range=[ly, hy], tickformat=".0%")
+        dados = dd.reset_index().rename(columns={"index": "Empresa", "empresa": "Empresa", "receita": "Receita (R$ mi)",
+                                                 "lucro": "Lucro (R$ mi)", "margem": "Margem", "no_setor": "No setor"})
+        dados["Monitorada"] = dados["Empresa"].isin(mon)
+        mostrar(estilo(fig, 560), dados, "monitoradas_receita_lucro_margem")
+        fonte(FONTE_VALOR + ".")
+
+    # ---------------- Maiores em capacidade e em lucro ----------------
     c1, c2 = st.columns(2, gap="large")
     with c1:
-        top_r = setor["receita"].dropna().sort_values(ascending=False).head(10)
-        if len(top_r):
-            legenda_fig(f"As 10 maiores somam {pct(top_r.sum() / rec_tot, 0)} da receita do setor",
-                        f"Receita líquida, R$ milhões, exercício {info['ano_atual']}")
-            mostrar(barras_ranking(top_r, lambda v: num_br(v, 0), 380, unidade="R$ mi"),
-                    top_r.rename("Receita (R$ mi)").reset_index().rename(columns={"empresa": "Empresa"}), "top_receita")
-            fonte(FONTE_VALOR + ".")
-    with c2:
         top_c = emp_ref["cap"].head(10)
         if len(top_c):
             legenda_fig(f"As 10 maiores detêm {pct(cr10, 0)} da capacidade autorizada",
@@ -595,24 +715,13 @@ with aba_geral:
             mostrar(barras_ranking(top_c, lambda v: num_br(v), 380, unidade="m³/d"),
                     top_c.rename("Capacidade (m³/d)").reset_index().rename(columns={"empresa": "Empresa"}), "top_capacidade")
             fonte(FONTE_ANP + ".")
-
-    c1, c2 = st.columns(2, gap="large")
-    with c1:
+    with c2:
         top_l = setor["lucro"].dropna().sort_values(ascending=False).head(10)
         if len(top_l):
             legenda_fig(f"{top_l.index[0]} tem o maior lucro: {mm(top_l.iloc[0])}",
                         f"Lucro líquido, R$ milhões, exercício {info['ano_atual']}")
             mostrar(barras_ranking(top_l, lambda v: num_br(v, 0), 380, unidade="R$ mi"),
                     top_l.rename("Lucro (R$ mi)").reset_index().rename(columns={"empresa": "Empresa"}), "top_lucro")
-            fonte(FONTE_VALOR + ".")
-    with c2:
-        top_m = setor["margem"].dropna().sort_values(ascending=False).head(10)
-        if len(top_m):
-            legenda_fig(f"{top_m.index[0]} tem a maior margem líquida: {pct(top_m.iloc[0])}",
-                        f"Margem líquida (lucro ÷ receita), exercício {info['ano_atual']}")
-            mostrar(barras_ranking(top_m, lambda v: pct(v), 380),
-                    (top_m * 100).round(2).rename("Margem (%)").reset_index().rename(columns={"empresa": "Empresa"}),
-                    "top_margem")
             fonte(FONTE_VALOR + ".")
 
 # ---------------------------------------------------------------------------
@@ -659,46 +768,6 @@ with aba_rank:
         tabela(destaque_monitoradas(t))
         fonte(f"{FONTE_VALOR}; {FONTE_ANP}, {mes_txt(mes_ref)}.")
 
-    # Maiores e menores margens, lado a lado
-    st.markdown('<div class="h2">Margem líquida: maiores e menores</div>', unsafe_allow_html=True)
-    mg = setor[["margem", "receita", "lucro"]].dropna(subset=["margem"])
-    c1, c2 = st.columns(2, gap="large")
-    for col, titulo, asc in ((c1, "Maiores margens", False), (c2, "Menores margens", True)):
-        with col:
-            x = mg.sort_values("margem", ascending=asc).head(10)
-            legenda_tab(titulo, f"10 empresas · exercício {info['ano_atual']}")
-            tabela(destaque_monitoradas(pd.DataFrame({
-                "Empresa": x.index, "Margem": [pct(v) for v in x["margem"]],
-                "Lucro (R$ mi)": [num_br(v, 1) for v in x["lucro"]], "Receita (R$ mi)": [num_br(v, 1) for v in x["receita"]]})))
-    fonte(FONTE_VALOR + ".")
-
-    # Concentração da receita
-    if len(setor):
-        rr = setor["receita"].dropna().sort_values(ascending=False)
-        cum = (rr.cumsum() / rr.sum() * 100).reset_index(drop=True)
-        cc = pd.DataFrame({"Empresas": np.arange(1, len(cum) + 1), "Acumulado": cum.values})
-        k10 = cc.loc[min(9, len(cc) - 1), "Acumulado"]
-        legenda_fig(f"As 10 maiores empresas concentram {num_br(k10, 0)}% da receita do setor",
-                    "Curva de concentração: receita acumulada, da maior empresa para a menor")
-        fig = go.Figure(go.Scatter(x=cc["Empresas"], y=cc["Acumulado"], mode="lines", fill="tozeroy",
-                                   line=dict(color=INK, width=2), fillcolor="rgba(22,24,27,0.07)",
-                                   customdata=list(rr.index), hovertemplate="%{x} maiores (até %{customdata}): %{y:.1f}%<extra></extra>"))
-        for kk in (1, 5, 10):
-            if kk <= len(cc):
-                v = cc.loc[kk - 1, "Acumulado"]
-                fig.add_annotation(x=kk, y=v, text=f"{kk} maior{'es' if kk > 1 else ''}: {num_br(v, 0)}%", showarrow=True,
-                                   arrowhead=0, ax=40, ay=30, font=dict(size=12, color=INK))
-        pos_mon = [(i + 1, e, cc.loc[i, "Acumulado"]) for i, e in enumerate(rr.index) if e in mon]
-        if pos_mon:
-            fig.add_scatter(x=[p[0] for p in pos_mon], y=[p[2] for p in pos_mon], mode="markers", name="Usinas monitoradas",
-                            marker=dict(size=10, color=DESTAQUE, line=dict(color="white", width=1)),
-                            customdata=[p[1] for p in pos_mon], hovertemplate="%{customdata}: %{x}ª maior receita<extra></extra>")
-        fig.update_yaxes(title=None, ticksuffix="%", range=[0, 102])
-        fig.update_xaxes(title="Número de empresas")
-        mostrar(estilo(fig, 400, legenda=bool(pos_mon)),
-                cc.assign(Empresa=list(rr.index)).round({"Acumulado": 2}).rename(columns={"Acumulado": "% acumulado da receita"}),
-                "concentracao_receita")
-        fonte(FONTE_VALOR + ".")
 
 # ---------------------------------------------------------------------------
 # Capacidade (ANP)
