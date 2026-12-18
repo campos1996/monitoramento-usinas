@@ -345,24 +345,6 @@ METRICAS = {
 }
 
 
-def valor_titulo(k, v):
-    """Valor com unidade, para os títulos das figuras."""
-    if k in ("receita", "lucro"):
-        return mm(v)
-    if k == "cap":
-        return f"{num_br(v)} m³/d"
-    if k == "rec_cap":
-        return f"R$ {num_br(v, 1)} mil por m³/d"
-    return METRICAS[k][2](v)
-
-
-def base_metrica(k):
-    b = METRICAS[k][3]
-    if b == "anp":
-        return ind.loc[ind["cap"].notna(), k].dropna()
-    return ind.loc[ind["no_setor"], k].dropna()
-
-
 # ---------------------------------------------------------------------------
 # Componentes visuais
 # ---------------------------------------------------------------------------
@@ -531,8 +513,8 @@ if monitoradas:
                   + (f" e por {pct(rec_mon / rec_tot)} da receita do setor." if rec_tot else "."))
 st.markdown(f'<p class="lead">{" ".join(frases)}</p>', unsafe_allow_html=True)
 
-aba_geral, aba_rank, aba_cap, aba_mon, aba_valor = st.tabs(
-    ["Visão geral", "Maiores empresas", "Capacidade (ANP)", "Usinas monitoradas", "Setor no Valor 1000"])
+aba_geral, aba_cap, aba_mon, aba_valor = st.tabs(
+    ["Visão geral", "Capacidade (ANP)", "Usinas monitoradas", "Setor no Valor 1000"])
 
 # ---------------------------------------------------------------------------
 # Visão geral
@@ -710,51 +692,6 @@ with aba_geral:
             mostrar(barras_ranking(top_l, lambda v: num_br(v, 0), 380, unidade="R$ mi"),
                     top_l.rename("Lucro (R$ mi)").reset_index().rename(columns={"empresa": "Empresa"}), "top_lucro")
             fonte(FONTE_VALOR + ".")
-
-# ---------------------------------------------------------------------------
-# Maiores empresas (rankings configuráveis)
-# ---------------------------------------------------------------------------
-with aba_rank:
-    nota("Escolha o indicador e o tamanho do ranking. Indicadores financeiros comparam as empresas do setor no Valor "
-         "1000; capacidade compara todas as empresas com capacidade autorizada na ANP. Usinas monitoradas em azul.")
-    c1, c2, c3 = st.columns([2, 1, 1])
-    k = c1.selectbox("Indicador", list(METRICAS), format_func=lambda x: METRICAS[x][0], key="rk_k")
-    n_rank = c2.select_slider("Tamanho", options=[10, 15, 20, 30, 50], value=10 if COMPACTO else 15, key="rk_n")
-    ordem = c3.radio("Ordem", ["Maiores", "Menores"], horizontal=True, key="rk_o")
-    nome_k, un_k, fmt_k, _ = METRICAS[k]
-    base = base_metrica(k)
-    if base.empty:
-        st.info("Sem dados para esse indicador.")
-    else:
-        rk = base.sort_values(ascending=(ordem == "Menores")).head(n_rank)
-        n_mon = int(rk.index.isin(mon).sum())
-        legenda_fig(f"{rk.index[0]} {'lidera' if ordem == 'Maiores' else 'tem o menor valor'} em {nome_k.lower()}: "
-                    f"{valor_titulo(k, rk.iloc[0])}" + (f" · {n_mon} usina(s) monitorada(s) entre as {len(rk)}" if n_mon else ""),
-                    f"{ordem} {len(rk)} de {len(base)} empresas · {nome_k} ({un_k})")
-        mostrar(barras_ranking(rk, fmt_k, unidade=un_k if un_k != "%" else ""),
-                rk.rename(f"{nome_k} ({un_k})").reset_index().rename(columns={"index": "Empresa", "empresa": "Empresa"}),
-                f"ranking_{k}")
-        fonte(FONTE_VALOR + "." if METRICAS[k][3] == "valor" else f"{FONTE_ANP}, {mes_txt(mes_ref)}." if METRICAS[k][3] == "anp"
-              else f"{FONTE_VALOR}; {FONTE_ANP}.")
-
-        legenda_tab(f"Ranking por {nome_k.lower()}", f"{ordem} {len(rk)} · demais indicadores para comparação")
-        r_ = ind.reindex(rk.index)
-        t = pd.DataFrame({
-            "#": range(1, len(rk) + 1), "Empresa": rk.index, f"{nome_k} ({un_k})": [fmt_k(v) for v in rk.values],
-            "Receita (R$ mi)": [num_br(v, 1) for v in r_["receita"]], "Lucro (R$ mi)": [num_br(v, 1) for v in r_["lucro"]],
-            "Margem": [pct(v) for v in r_["margem"]], "Var. receita": [pct(v, fracao=False) for v in r_["var_receita"]],
-            "Capacidade (m³/d)": [num_br(v) for v in r_["cap"]], "Part. capacidade": [pct(v) for v in r_["part"]],
-            f"Rank Valor {info['ano_atual']}": [num_br(v) for v in r_["class_atual"]],
-        })
-        repetida = {"receita": "Receita (R$ mi)", "lucro": "Lucro (R$ mi)", "margem": "Margem",
-                    "var_receita": "Var. receita", "cap": "Capacidade (m³/d)"}.get(k)
-        if repetida:
-            t = t.drop(columns=[repetida])
-        if COMPACTO:
-            t = t[["#", "Empresa", f"{nome_k} ({un_k})"]]
-        tabela(destaque_monitoradas(t))
-        fonte(f"{FONTE_VALOR}; {FONTE_ANP}, {mes_txt(mes_ref)}.")
-
 
 # ---------------------------------------------------------------------------
 # Capacidade (ANP)
