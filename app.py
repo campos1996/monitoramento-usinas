@@ -5,8 +5,8 @@ Capacidade autorizada de produção de etanol (ANP) + indicadores financeiros (V
 Somente estatística descritiva e comparações: totais, participações, mediana, quartis e posição no setor.
 
 Dados (pasta data/):
-  • data/anp/*.csv             → Painel Dinâmico de Produtores de Etanol (ANP / Simp); todos os CSVs são somados
-  • data/valor/*.xlsx          → Lista Valor 1000 (usa o arquivo mais recente pelo nome)
+  • CSVs da ANP (data/anp/ ou raiz) → Painel Dinâmico de Produtores de Etanol (ANP / Simp); todos os CSVs são somados
+  • Planilha do Valor (data/valor/ ou raiz) → Lista Valor 1000 (usa o arquivo mais recente pelo nome)
   • data/mapa_empresas.csv     → vínculo entre a empresa do Valor e a raiz do CNPJ na ANP (editável)
 """
 import re
@@ -20,7 +20,33 @@ from plotly.subplots import make_subplots
 
 st.set_page_config(page_title="Monitor de Bioenergia", page_icon="🌾", layout="wide")
 
-PASTA = Path(__file__).parent / "data"
+RAIZ = Path(__file__).parent
+
+
+def localizar_arquivos():
+    """Procura os dados em qualquer pasta do repositório (data/anp, data/ ou a própria raiz).
+
+    • CSV da ANP: qualquer .csv cujo cabeçalho tenha "Capacidade Produção Etanol"
+    • Valor 1000: qualquer .xlsx (usa o mais recente pelo nome)
+    • Vínculos: o arquivo mapa_empresas.csv
+    """
+    ignorar = {".git", ".venv", "venv", "__pycache__", ".streamlit"}
+    todos = [f for f in RAIZ.rglob("*") if f.is_file() and not (set(f.relative_to(RAIZ).parts) & ignorar)]
+    anp, mapa = [], None
+    for f in todos:
+        if f.suffix.lower() != ".csv":
+            continue
+        if f.name.lower() == "mapa_empresas.csv":
+            mapa = f
+            continue
+        try:
+            cabecalho = f.open(encoding="utf-8-sig").readline()
+        except Exception:
+            continue
+        if "Capacidade Produ" in cabecalho:
+            anp.append(f)
+    valor = [f for f in todos if f.suffix.lower() == ".xlsx" and not f.name.startswith("~$")]
+    return sorted(anp), sorted(valor, key=lambda f: f.name), mapa
 
 # --------------------------------------------------------------------------------------
 # Estilo (inspirado no theme_bw do ggplot2)
@@ -85,13 +111,12 @@ def mes_txt(d):
 # Carga dos dados
 # --------------------------------------------------------------------------------------
 @st.cache_data(show_spinner="Carregando dados da ANP…")
-def carregar_anp(pasta):
-    arquivos = sorted(Path(pasta).glob("*.csv"))
+def carregar_anp(arquivos):
     if not arquivos:
-        raise FileNotFoundError("Nenhum CSV encontrado em data/anp/")
+        raise FileNotFoundError("nenhum CSV da ANP encontrado no repositório (arquivos Etanol_Capacidade_*.csv)")
     partes = []
     for f in arquivos:
-        d = pd.read_csv(f, dtype={"CNPJ": str}, encoding="utf-8")
+        d = pd.read_csv(f, dtype={"CNPJ": str}, encoding="utf-8-sig")
         d.columns = ["mes", "razao", "cnpj", "regiao", "uf", "municipio", "anidro", "hidratado"]
         partes.append(d)
     d = pd.concat(partes, ignore_index=True)
@@ -107,10 +132,9 @@ def carregar_anp(pasta):
 
 
 @st.cache_data(show_spinner=False)
-def carregar_valor(pasta):
-    arquivos = sorted(Path(pasta).glob("*.xlsx"))
+def carregar_valor(arquivos):
     if not arquivos:
-        raise FileNotFoundError("Nenhuma planilha encontrada em data/valor/")
+        raise FileNotFoundError("nenhuma planilha do Valor 1000 (.xlsx) encontrada no repositório")
     arq = arquivos[-1]
     bruto = pd.read_excel(arq, header=None)
     anos = bruto.iloc[1, :2].tolist()
@@ -129,7 +153,7 @@ def carregar_valor(pasta):
 
 @st.cache_data(show_spinner=False)
 def carregar_mapa(caminho):
-    if not Path(caminho).exists():
+    if caminho is None or not Path(caminho).exists():
         return pd.DataFrame(columns=["empresa", "raiz", "razao_anp", "vinculo"])
     m = pd.read_csv(caminho, dtype=str)
     m.columns = ["empresa", "raiz", "razao_anp", "vinculo"]
@@ -139,12 +163,20 @@ def carregar_mapa(caminho):
 
 
 try:
-    anp = carregar_anp(PASTA / "anp")
-    valor, info_valor = carregar_valor(PASTA / "valor")
-    mapa = carregar_mapa(PASTA / "mapa_empresas.csv")
+    arq_anp, arq_valor, arq_mapa = localizar_arquivos()
+    anp = carregar_anp(tuple(arq_anp))
+    valor, info_valor = carregar_valor(tuple(arq_valor))
+    mapa = carregar_mapa(arq_mapa)
 except Exception as e:
-    st.error(f"Não consegui ler os dados da pasta `data/`.\n\nDetalhe: `{e}`")
+    st.error(
+        f"Não consegui ler os dados: {e}.\n\n"
+        "Confira se estes arquivos estão no repositório do GitHub (na raiz ou na pasta `data`): "
+        "`Etanol_Capacidade_2018-2020.csv`, `Etanol_Capacidade_2021-2026.csv`, "
+        "`Valor_Economico_Lista1000_2026.xlsx` e `mapa_empresas.csv`."
+    )
     st.stop()
+if arq_mapa is None:
+    st.warning("Arquivo `mapa_empresas.csv` não encontrado: as empresas do Valor 1000 ficam sem capacidade da ANP.")
 
 # "Empresa" na ANP: nome do Valor quando há vínculo; senão, a razão social mais recente da raiz do CNPJ
 nome_raiz = anp.sort_values("data").groupby("raiz")["razao"].last()
